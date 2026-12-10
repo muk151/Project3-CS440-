@@ -11,6 +11,7 @@ def stateFeatures(data, indices):
         gridD = data["distanceMap"][index]
         positive = p[p > 0]
         entropy = -np.sum(positive * np.log(positive))
+        normalizedEntropy = entropy / np.log(len(p)) if len(p) > 1 else 0.0
         effective = 1 / np.sum(p * p)
         expected = np.dot(p, d)
         spread = np.sqrt(np.dot(p, (d - expected) ** 2))
@@ -18,7 +19,7 @@ def stateFeatures(data, indices):
         neighborDegree = sum(mask[r, c] for r, c in (
             (row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1))
             if 0 <= r < mask.shape[0] and 0 <= c < mask.shape[1])
-        features.append([len(p), entropy, entropy / np.log(len(p)), effective, p.max(), expected, spread, np.dot(p, d * d), p[d <= 2].sum(), p[d <= 5].sum(), p[d <= 8].sum(), gridD[maxCell], neighborDegree, np.sum(p[p >= 0.01]),])
+        features.append([len(p), entropy, normalizedEntropy, effective, p.max(), expected, spread, np.dot(p, d * d), p[d <= 2].sum(), p[d <= 5].sum(), p[d <= 8].sum(), gridD[maxCell], neighborDegree, np.sum(p[p >= 0.01]),])
     return np.asarray(features, dtype=float)
 
 class Standardizer:
