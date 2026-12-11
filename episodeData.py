@@ -20,6 +20,7 @@ def runEpisode(ship, start, lost, botClass, alpha, seed, pairId):
         for cell, value in distances.items():
             distMap[cell] = value
 
+        # Record the updated posterior before the bot selects its next destination.
         states.append({
             "pairId": pairId,
             "position": bot.position,

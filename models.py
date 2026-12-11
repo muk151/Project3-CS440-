@@ -1,5 +1,20 @@
 import numpy as np
 
+
+def grid_batch(data, rows, use_distance=False):
+    """Channels encode the open mask, square-root posterior, position, and BFS distance."""
+    masks = data['shipMasks'][data['pairId'][rows]]
+    n, h, w = masks.shape
+    grid = np.zeros((n, 3 + use_distance, h, w), dtype=np.float32)
+    grid[:, 0] = masks
+    grid[:, 1] = np.sqrt(data['probability'][rows])
+    r, c = data['position'][rows].T
+    grid[np.arange(n), 2, r, c] = 1
+    if use_distance:
+        grid[:, 3] = data['distanceMap'][rows] / (h + w)
+    return grid
+
+
 def stateFeatures(data, indices):
     features = []
     for index in indices:
@@ -19,7 +34,11 @@ def stateFeatures(data, indices):
         neighborDegree = sum(mask[r, c] for r, c in (
             (row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1))
             if 0 <= r < mask.shape[0] and 0 <= c < mask.shape[1])
-        features.append([len(p), entropy, normalizedEntropy, effective, p.max(), expected, spread, np.dot(p, d * d), p[d <= 2].sum(), p[d <= 5].sum(), p[d <= 8].sum(), gridD[maxCell], neighborDegree, np.sum(p[p >= 0.01]),])
+        features.append([
+            len(p), entropy, normalizedEntropy, effective, p.max(), expected, spread,
+            np.dot(p, d * d), p[d <= 2].sum(), p[d <= 5].sum(), p[d <= 8].sum(),
+            gridD[maxCell], neighborDegree, p[p >= .01].sum(),
+        ])
     return np.asarray(features, dtype=float)
 
 class Standardizer:
@@ -75,20 +94,30 @@ def pcaFit(x, components=20, seed=7):
     centered = x - mean
     width = min(components + 10, min(centered.shape))
     rng = np.random.default_rng(seed)
-    sketch = centered @ rng.normal(size=(centered.shape[1], width))
+    sketch = centered @ rng.standard_normal((centered.shape[1], width), dtype=centered.dtype)
     for _ in range(2):
-        sketch = centered @ (centered.T @ sketch)
+        orthogonal, _ = np.linalg.qr(sketch, mode="reduced")
+        sketch = centered @ (centered.T @ orthogonal)
     orthogonal, _ = np.linalg.qr(sketch, mode="reduced")
     small = orthogonal.T @ centered
     _, singular, right = np.linalg.svd(small, full_matrices=False)
-    total = np.sum(centered * centered)
+    total = np.einsum('ij,ij->', centered, centered, dtype=np.float64)
     return mean, right[:components].T, singular[:components], total
 
 def auc(y, score):
-    positive = score[y == 1]
-    negative = score[y == 0]
-    return float(np.mean((positive[:, None] > negative[None, :]) + 0.5 * (positive[:, None] == negative[None, :])))
+    """Ranking AUC with average ranks for ties, without a pairwise matrix."""
+    score = np.round(score, decimals=13)
+    order = np.argsort(score, kind="stable")
+    _, starts, counts = np.unique(score[order], return_index=True, return_counts=True)
+    ranks = np.repeat(starts + (counts + 1) / 2, counts)
+    positives = int(np.count_nonzero(y))
+    return float((ranks[y[order] == 1].sum() - positives * (positives + 1) / 2)
+                 / (positives * (len(y) - positives)))
 
 def regressionMetrics(y, prediction):
     error = y - prediction
-    return {"mae": float(np.mean(np.abs(error))), "rmse": float(np.sqrt(np.mean(error * error))), "r2": float(1 - np.sum(error * error) / np.sum((y - y.mean()) ** 2))}
+    return {
+        "mae": float(np.mean(np.abs(error))),
+        "rmse": float(np.sqrt(np.mean(error * error))),
+        "r2": float(1 - np.sum(error * error) / np.sum((y - y.mean()) ** 2)),
+    }
