@@ -1,8 +1,6 @@
 import random
 import numpy as np
 
-from state_features import recordsToDataset
-
 
 def runEpisode(ship, start, lost, botClass, alpha, seed, pairId):
     # record one game and label each decision with its remaining moves
@@ -46,6 +44,19 @@ def runEpisode(ship, start, lost, botClass, alpha, seed, pairId):
     for state in states:
         state["movesRemaining"] = bot.moves - state["movesSoFar"]
     return states, bot.moves, bot.detectorActions
+
+
+def recordsToDataset(states, shipMasks, size):
+    # pack the recorded fields into arrays
+    schema = {
+        "pairId": (np.int32, (-1,)), "bot": (None, (-1,)), "position": (np.int16, (-1, 2)),
+        "probability": (np.float32, (-1, size, size)), "distanceMap": (np.uint16, (-1, size, size)),
+        "movesSoFar": (np.int32, (-1,)), "decision": (np.int32, (-1,)), "movesRemaining": (np.int32, (-1,)),
+    }
+    dataset = {key: np.asarray([state[key] for state in states], dtype=dtype).reshape(shape)
+               for key, (dtype, shape) in schema.items()}
+    dataset["shipMasks"] = np.asarray(shipMasks, dtype=np.uint8).reshape((-1, size, size))
+    return dataset
 
 
 def _defaultBotClasses():

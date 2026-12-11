@@ -6,8 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from models import Standardizer
-from state_features import grid_batch
+from models import Standardizer, grid_batch
 
 
 class RemainingMovesCNN(nn.Module):
@@ -28,7 +27,7 @@ class RemainingMovesCNN(nn.Module):
         return self.head(torch.cat((self.spatial(grid), features), dim=1)).squeeze(1)
 
 
-def train_cnn(data, features, target, sets, results, *, epochs, threads):
+def train_cnn(data, features, target, sets, results, *, epochs=24, threads=4):
     # train on bot 4 states and keep the best validation checkpoint
     if epochs < 1 or threads < 1:
         raise ValueError('epochs and threads must be positive.')
