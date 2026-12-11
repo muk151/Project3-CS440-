@@ -1,8 +1,0 @@
-__pycache__/
-.venv/
-/data/
-/results/
-*.npz
-*.npy
-*.pt
-*.pdf
