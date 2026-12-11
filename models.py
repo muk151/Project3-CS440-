@@ -13,15 +13,6 @@ class Standardizer:
         return (x - self.mean) / self.scale
 
 
-def quadratic(x):
-    # add feature squares and selected pairwise interactions
-    columns = [x, x * x]
-    key = [1, 3, 4, 5, 8, 9, 11]
-    columns.extend((x[:, a:a + 1] * x[:, b:b + 1]
-                    for i, a in enumerate(key) for b in key[i + 1:]))
-    return np.column_stack(columns)
-
-
 def ridgeFit(x, y, penalty):
     # solve ridge regression without penalizing the intercept
     design = np.column_stack([np.ones(len(x)), x])
@@ -60,32 +51,13 @@ def logisticPredict(x, weights):
     return 1 / (1 + np.exp(-scores))
 
 
-def pcaFit(x, components=20, seed=7):
-    # find the top components with randomized pca
+def pcaFit(x, components=32):
+    # the top eigenvectors of the centered covariance give the pca axes
     mean = x.mean(axis=0)
     centered = x - mean
-    width = min(components + 10, min(centered.shape))
-    rng = np.random.default_rng(seed)
-    sketch = centered @ rng.standard_normal((centered.shape[1], width), dtype=centered.dtype)
-    for _ in range(2):
-        orthogonal, _ = np.linalg.qr(sketch, mode="reduced")
-        sketch = centered @ (centered.T @ orthogonal)
-    orthogonal, _ = np.linalg.qr(sketch, mode="reduced")
-    small = orthogonal.T @ centered
-    _, singular, right = np.linalg.svd(small, full_matrices=False)
-    total = np.einsum('ij,ij->', centered, centered, dtype=np.float64)
-    return mean, right[:components].T, singular[:components], total
-
-
-def auc(y, score):
-    # score the ranking and give tied scores half credit
-    score = np.round(score, decimals=13)
-    order = np.argsort(score, kind="stable")
-    _, starts, counts = np.unique(score[order], return_index=True, return_counts=True)
-    ranks = np.repeat(starts + (counts + 1) / 2, counts)
-    positives = int(np.count_nonzero(y))
-    return float((ranks[y[order] == 1].sum() - positives * (positives + 1) / 2)
-                 / (positives * (len(y) - positives)))
+    covariance = centered.T @ centered / (len(centered) - 1)
+    _, axes = np.linalg.eigh(covariance)
+    return mean, axes[:, -components:][:, ::-1]
 
 
 def regressionMetrics(y, prediction):
@@ -113,28 +85,17 @@ def grid_batch(data, rows, use_distance=False):
 
 
 def stateFeatures(data, indices):
-    # summarize the posterior and walking distances for each state
+    # summarize the belief and how far the bot would have to walk
     features = []
     for index in indices:
-        mask = data["shipMasks"][data["pairId"][index]].astype(bool)
-        p = data["probability"][index][mask].astype(float)
-        d = data["distanceMap"][index][mask].astype(float)
-        row, col = map(int, data["position"][index])
-        gridP = data["probability"][index]
-        gridD = data["distanceMap"][index]
-        positive = p[p > 0]
+        mask = data['shipMasks'][data['pairId'][index]].astype(bool)
+        probability = data['probability'][index][mask].astype(float)
+        distances = data['distanceMap'][index][mask].astype(float)
+        positive = probability[probability > 0]
         entropy = -np.sum(positive * np.log(positive))
-        normalizedEntropy = entropy / np.log(len(p)) if len(p) > 1 else 0.0
-        effective = 1 / np.sum(p * p)
-        expected = np.dot(p, d)
-        spread = np.sqrt(np.dot(p, (d - expected) ** 2))
-        maxCell = np.unravel_index(np.argmax(gridP), gridP.shape)
-        neighborDegree = sum(mask[r, c] for r, c in (
-            (row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1))
-            if 0 <= r < mask.shape[0] and 0 <= c < mask.shape[1])
-        features.append([
-            len(p), entropy, normalizedEntropy, effective, p.max(), expected, spread,
-            np.dot(p, d * d), p[d <= 2].sum(), p[d <= 5].sum(), p[d <= 8].sum(),
-            gridD[maxCell], neighborDegree, p[p >= .01].sum(),
-        ])
+        expected = probability @ distances
+        spread = np.sqrt(probability @ (distances - expected) ** 2)
+        peak = probability.argmax()
+        features.append([len(probability), entropy, probability[peak], expected,
+                         spread, distances[peak], probability[distances <= 5].sum()])
     return np.asarray(features, dtype=float)

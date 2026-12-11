@@ -7,14 +7,13 @@ from pathlib import Path
 import numpy as np
 
 from episodeData import generateData
-from models import (Standardizer, auc, grid_batch, logisticFit, logisticPredict, pcaFit,
-                    quadratic, regressionMetrics, ridgeFit, ridgePredict, stateFeatures)
+from models import (Standardizer, grid_batch, logisticFit, logisticPredict, pcaFit,
+                    regressionMetrics, ridgeFit, ridgePredict, stateFeatures)
 from ship import generateShip
 
-FEATURE_NAMES = ('open cells', 'entropy', 'normalized entropy', 'effective support',
-                 'peak probability', 'expected BFS distance', 'BFS distance spread',
-                 'BFS distance second moment', 'mass within 2', 'mass within 5',
-                 'mass within 8', 'distance to peak', 'local degree', 'mass at probability ≥ .01')
+FEATURE_NAMES = ('open cells', 'entropy', 'peak probability', 'expected BFS distance',
+                 'BFS distance standard deviation', 'distance to peak', 'mass within 5')
+FIFTH_DECISION = 4
 
 
 def save_json(path, result):
@@ -66,130 +65,105 @@ def group_episodes(data):
     return [order[start:end] for start, end in zip(edges[:-1], edges[1:])]
 
 
-def interval(values, groups):
-    # resample whole layouts for a paired confidence interval
-    _, inverse = np.unique(groups, return_inverse=True)
-    counts = np.bincount(inverse)
-    sums = np.bincount(inverse, weights=values)
-    samples = np.random.default_rng(712).integers(len(counts), size=(3000, len(counts)))
-    means = sums[samples].sum(axis=1) / counts[samples].sum(axis=1)
-    return [float(np.mean(values)), *np.quantile(means, [.025, .975]).tolist()]
-
-
-def compare_lengths(summary, groups):
-    # compare the bots on moves, readings, and combined cost
+def compare_lengths(summary):
+    # compare movement, detector use, and the combined search cost
     report = {}
     for metric in ('Moves', 'Readings', 'Cost'):
-        base, improved = [np.array([row[name + metric] if metric != 'Cost' else
-                                    row[name + 'Moves'] + .5 * row[name + 'Readings']
-                                    for row in summary]) for name in ('baseline', 'improved')]
-        difference = base - improved
-        report[metric.lower()] = {'bot3_mean': float(base.mean()), 'bot4_mean': float(improved.mean()),
-                                  'bot4_saved_ci': interval(difference, groups),
-                                  'percent_saved': float(100 * difference.mean() / base.mean()),
-                                  'bot4_win_tie_loss': [int((difference > 0).sum()), int((difference == 0).sum()),
-                                                        int((difference < 0).sum())]}
+        bot3, bot4 = [
+            np.array([row[name + metric] if metric != 'Cost'
+                      else row[name + 'Moves'] + .5 * row[name + 'Readings'] for row in summary])
+            for name in ('baseline', 'improved')
+        ]
+        report[metric.lower()] = {
+            'bot3_mean': float(bot3.mean()), 'bot3_std': float(bot3.std()),
+            'bot4_mean': float(bot4.mean()), 'bot4_std': float(bot4.std()),
+            'percent_saved': float(100 * (bot3.mean() - bot4.mean()) / bot3.mean()),
+        }
     return report
 
 
-def fit_classifier(x, labels, splits, selected, holdout_sets, groups):
-    # select the logistic penalty and score unseen layouts
-    train = selected[splits[selected] == 0]
-    val = selected[splits[selected] == 1]
-    scale = Standardizer().fit(x[train])
-    z = scale.transform(x)
-    best_auc = -np.inf
-    for strength in (.0001, .001, .01, .1, 1):
-        weights = logisticFit(z[train], labels[train], penalty=strength * len(train))
-        score = auc(labels[val], logisticPredict(z[val], weights))
-        if score > best_auc:
-            best_auc, best_strength, best_weights = score, strength, weights
-    scores = logisticPredict(z, best_weights)
-    report = {'penalty_per_sample': best_strength, 'validation_auc': best_auc}
-    for name, rows in holdout_sets.items():
-        correct = ((scores[rows] >= .5) == labels[rows]).astype(float)
-        report[name] = {'frames': len(rows), 'auc': auc(labels[rows], scores[rows]),
-                        'accuracy_ci': interval(correct, groups[rows])}
-    return report
-
-
-def compare_states(data, features, episodes, splits, groups):
-    # compare engineered features, pca grids, and both together
-    rng = np.random.default_rng(131)
-    # Hold out decision 0, whose paired beliefs should match exactly, and
-    # index 5 for a comparison at equal decision depth.
-    selected = []
-    for rows in episodes:
-        eligible = rows[~np.isin(data['decision'][rows], [0, 5])]
-        selected.extend(rng.choice(eligible, min(len(eligible), 6), replace=False))
-    selected = np.array(selected, dtype=int)
-    initial, depth5 = [], []
-    for base, improved in zip(episodes[::2], episodes[1::2]):
-        if len(base) and len(improved) and splits[base[0]] == 2:
-            initial.extend([base[0], improved[0]])
-            if min(len(base), len(improved)) > 5:
-                depth5.extend([base[5], improved[5]])
-    all_rows = np.r_[selected, initial, depth5].astype(int)
-    idx = np.arange(len(selected))
-    holdouts = {'sampled': idx[splits[selected] == 2],
-                'first_decision': np.arange(len(selected), len(selected) + len(initial)),
-                'decision_5': np.arange(len(all_rows) - len(depth5), len(all_rows))}
-    if any(len(rows) == 0 for rows in holdouts.values()):
-        raise ValueError('Insufficient paired decision frames. Generate additional layouts.')
-    label = (data['bot'][all_rows] == 'improved').astype(np.uint8)
-    x = features[all_rows]
-    raw = grid_batch(data, all_rows)
-    fit_rows = idx[splits[selected] == 0]
-    # Balance the contribution of the three grid channels using training data only.
-    channel_scale = np.sqrt(np.mean(raw[fit_rows] ** 2, axis=(0, 2, 3)))
-    raw /= np.maximum(channel_scale, 1e-7)[None, :, None, None]
-    flat = raw.reshape(len(all_rows), -1)
-    center, axes, singular, total = pcaFit(flat[fit_rows], components=32)
-    pca = (flat - center) @ axes
-    results = {name: fit_classifier(representation, label, splits[all_rows], idx, holdouts, groups[all_rows])
-               for name, representation in [('engineered', x), ('grid_pca', pca),
-                                            ('combined', np.column_stack((x, pca)))]}
-    results['pca_variance_fraction'] = float(np.sum(singular ** 2) / total)
-    base, improved = np.array(depth5).reshape(-1, 2).T
-    results['depth5_features'] = {
-        FEATURE_NAMES[i]: {'bot3_mean': float(features[base, i].mean()),
-                           'bot4_mean': float(features[improved, i].mean()),
-                           'bot4_minus_bot3_ci': interval(features[improved, i] - features[base, i], groups[base])}
-        for i in (2, 4, 5, 10, 11)
+def fit_classifier(x, labels, train, validation, test, fifth):
+    # choose the penalty by validation accuracy and score held-out states
+    scaled = Standardizer().fit(x[train]).transform(x)
+    best_accuracy = -1
+    for penalty in (.0001, .01, .1):
+        weights = logisticFit(scaled[train], labels[train], penalty * len(train))
+        predicted = logisticPredict(scaled[validation], weights) >= .5
+        accuracy = float(np.mean(predicted == labels[validation]))
+        if accuracy > best_accuracy:
+            best_accuracy, best_penalty, best_weights = accuracy, penalty, weights
+    predictions = logisticPredict(scaled, best_weights) >= .5
+    return {
+        'penalty_per_sample': best_penalty, 'validation_accuracy': best_accuracy,
+        'test_accuracy': float(np.mean(predictions[test] == labels[test])),
+        'fifth_decision_accuracy': float(np.mean(predictions[fifth] == labels[fifth])) if len(fifth) else None,
     }
-    return results
 
 
-def ridge_input(features, mean, scale, use_quadratic):
-    # scale features and add quadratic terms when selected
-    z = np.clip((features - mean) / scale, -8, 8)
-    return quadratic(z) if use_quadratic else z
+def compare_states(data, features, episodes, splits):
+    # sample equally from both bots in each pair and reserve the fifth decision
+    rng = np.random.default_rng(131)
+    sampled, fifth = [], []
+    for bot3, bot4 in zip(episodes[::2], episodes[1::2]):
+        initial = [bot3[0], bot4[0]]
+        for field in ('position', 'probability', 'distanceMap'):
+            if not np.array_equal(*data[field][initial]):
+                raise ValueError('Matched starting states differ.')
+        eligible = [rows[~np.isin(data['decision'][rows], [0, FIFTH_DECISION])] for rows in (bot3, bot4)]
+        count = min(6, *(len(rows) for rows in eligible))
+        for rows in eligible:
+            sampled.extend(rng.choice(rows, count, replace=False))
+        if splits[bot3[0]] == 2 and min(len(bot3), len(bot4)) > FIFTH_DECISION:
+            fifth.extend((bot3[FIFTH_DECISION], bot4[FIFTH_DECISION]))
+
+    rows = np.array(sampled + fifth, dtype=int)
+    labels = data['bot'][rows] == 'improved'
+    train, validation, test = [np.flatnonzero(splits[rows[:len(sampled)]] == part) for part in range(3)]
+    fifth_indices = np.arange(len(sampled), len(rows))
+    grids = grid_batch(data, rows)
+    # fit channel scaling and pca on training frames only
+    scale = np.sqrt(np.mean(grids[train] ** 2, axis=(0, 2, 3)))
+    grids /= np.maximum(scale, 1e-7)[None, :, None, None]
+    flat = grids.reshape(len(rows), -1)
+    center, axes = pcaFit(flat[train])
+    result = {
+        name: fit_classifier(inputs, labels, train, validation, test, fifth_indices)
+        for name, inputs in [('engineered', features[rows]), ('grid_pca', (flat - center) @ axes)]
+    }
+    result['test_frames_per_bot'] = len(test) // 2
+    result['fifth_decision_pairs'] = len(fifth) // 2
+    bot3, bot4 = np.array(fifth, dtype=int).reshape(-1, 2).T
+    result['fifth_decision_features'] = {
+        name: {'bot3_mean': float(features[bot3, i].mean()), 'bot4_mean': float(features[bot4, i].mean())}
+        for i, name in enumerate(FEATURE_NAMES)
+    } if len(fifth) else {}
+    return result
+
+
+def ridge_input(features, mean, scale):
+    # use the training means and scales for new inputs
+    return np.clip((features - mean) / scale, -8, 8)
 
 
 def fit_regression(features, target, sets, results):
-    # fit both ridge models and choose the best on validation data
-    train, val, test = sets
+    # fit ridge and build the two state-blind baselines
+    train, validation, test = sets
     scaler = Standardizer().fit(features[train])
-    fits = {}
+    scaled = ridge_input(features, scaler.mean, scaler.scale)
+    best_rmse = float('inf')
+    for penalty in (.001, .01, .1):
+        weights = ridgeFit(scaled[train], target[train], penalty * len(train))
+        predictions = np.maximum(ridgePredict(scaled[validation], weights), 0)
+        rmse = float(np.sqrt(np.mean((target[validation] - predictions) ** 2)))
+        if rmse < best_rmse:
+            best_rmse, best_penalty, best_weights = rmse, penalty, weights
+    np.savez(results / 'ridge_model.npz', mean=scaler.mean, scale=scaler.scale, weights=best_weights)
     predictions = {
         'train_mean': np.full(len(test), target[train].mean()),
         'random_draw': np.random.default_rng(321).choice(target[train], len(test)),
+        'ridge': np.maximum(ridgePredict(scaled[test], best_weights), 0),
     }
-    for name, use_quadratic in [('ridge', False), ('quadratic_ridge', True)]:
-        z = ridge_input(features, scaler.mean, scaler.scale, use_quadratic)
-        best = None
-        for penalty in (.00001, .0001, .001, .01, .1, 1.):
-            weights = ridgeFit(z[train], target[train], penalty * len(train))
-            val_rmse = float(np.sqrt(np.mean((np.maximum(ridgePredict(z[val], weights), 0) - target[val]) ** 2)))
-            if best is None or val_rmse < best['validation_rmse']:
-                best = {'validation_rmse': val_rmse, 'penalty_per_sample': penalty, 'weights': weights}
-        fits[name] = best
-        predictions[name] = np.maximum(ridgePredict(z[test], best['weights']), 0)
-    chosen = min(fits, key=lambda name: fits[name]['validation_rmse'])
-    np.savez(results / 'ridge_model.npz', mean=scaler.mean, scale=scaler.scale,
-             use_quadratic=chosen == 'quadratic_ridge', weights=fits[chosen]['weights'])
-    details = {name: {key: value for key, value in fit.items() if key != 'weights'} for name, fit in fits.items()}
-    return predictions, chosen, details
+    return predictions, {'penalty_per_sample': best_penalty, 'validation_rmse': best_rmse}
 
 
 def main():
@@ -203,31 +177,27 @@ def main():
     args.results.mkdir(parents=True, exist_ok=True)
     data, summary = load_or_generate(args.data)
     split, layout_groups = split_layouts(data['shipMasks'])
-    splits, groups = split[data['pairId']], layout_groups[data['pairId']]
+    splits = split[data['pairId']]
     features = stateFeatures(data, np.arange(len(splits)))
     episodes = group_episodes(data)
-    classification = compare_states(data, features, episodes, splits, groups)
+    classification = compare_states(data, features, episodes, splits)
     print('Episode and state comparisons finished.', flush=True)
     sets = tuple(np.flatnonzero((splits == part) & (data['bot'] == 'improved')) for part in range(3))
     target = data['movesRemaining']
-    predictions, chosen, details = fit_regression(features, target, sets, args.results)
+    predictions, details = fit_regression(features, target, sets, args.results)
     predictions['cnn'], cnn_details = train_cnn(data, features, target, sets, args.results)
     test = sets[2]
     np.savez_compressed(args.results / 'test_predictions.npz', row=test, pair=data['pairId'][test],
                         actual=target[test], **predictions)
     comparison = {name: regressionMetrics(target[test], pred) for name, pred in predictions.items()}
-    changes = {name: interval(np.abs(predictions['train_mean'] - target[test]) - np.abs(prediction - target[test]),
-                              groups[test]) for name, prediction in predictions.items() if name != 'train_mean'}
-    changes['cnn_vs_selected_ridge'] = interval(np.abs(predictions[chosen] - target[test]) -
-                                                    np.abs(predictions['cnn'] - target[test]), groups[test])
     save_json(args.results / 'metrics.json', {
         'pairs': len(summary), 'distinct_layouts': int(len(np.unique(layout_groups))),
         'layout_counts': [int(len(np.unique(layout_groups[split == part]))) for part in range(3)],
         'frames_by_bot': {name: int((data['bot'] == name).sum()) for name in ('baseline', 'improved')},
-        'length': compare_lengths(summary, layout_groups), 'classification': classification,
-        'regression': {'frames': [len(rows) for rows in sets], 'selected_ridge': chosen,
+        'length': compare_lengths(summary), 'classification': classification,
+        'regression': {'frames': [len(rows) for rows in sets],
                        'ridge_validation': details, 'cnn_training': cnn_details,
-                       'test': comparison, 'mae_improvement_ci': changes},
+                       'test': comparison},
     })
     print('Saved metrics, fitted models, and held-out predictions.', flush=True)
 

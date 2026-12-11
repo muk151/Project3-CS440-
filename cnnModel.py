@@ -1,4 +1,4 @@
-"""PyTorch regression on the same post-sensing rows as the ridge models."""
+"""PyTorch regression on the same post-sensing rows as ridge regression."""
 
 import copy
 
@@ -29,8 +29,6 @@ class RemainingMovesCNN(nn.Module):
 
 def train_cnn(data, features, target, sets, results, *, epochs=24, threads=4):
     # train on bot 4 states and keep the best validation checkpoint
-    if epochs < 1 or threads < 1:
-        raise ValueError('epochs and threads must be positive.')
     torch.set_num_threads(threads)
     torch.manual_seed(72317)
     rng = np.random.default_rng(72317)
