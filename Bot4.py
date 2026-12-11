@@ -5,6 +5,7 @@ from Bot3 import BaselineB
 
 class ImprovedB(BaselineB):
     def __init__(self, ship, locatorPos, alpha=0.1, rng=None, moveCost=1):
+        # set the cost of moving one cell
 
         if not math.isfinite(moveCost) or moveCost < 0:
             raise ValueError("moveCost must be finite and nonnegative.")
@@ -12,7 +13,7 @@ class ImprovedB(BaselineB):
         self.moveCost = moveCost
 
     def chooseTarget(self, distances):
-        # with free movement, probability per cost reduces to baseline b's rule
+        # pick the best probability per unit cost
         if self.moveCost == 0:
             return super().chooseTarget(distances)
 
@@ -31,5 +32,6 @@ class ImprovedB(BaselineB):
 
     @property
     def totalCost(self):
+        # add up the movement and reading costs
 
         return self.moveCost * self.moves + 0.5 * self.detectorActions

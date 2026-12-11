@@ -15,12 +15,14 @@ class SearchResult:
 
     @property
     def cost(self):
+        # combine the movement and detector costs
 
         return self.moveCost * self.moves + 0.5 * self.detectorActions
 
 
 class BaselineBot:
     def __init__(self, ship, locatorPos, sensor, rng=None):
+        # set up the bot and check the ship is connected
 
         if locatorPos not in ship.openCells:
             raise ValueError("The locator must start in an open cell.")
@@ -36,7 +38,7 @@ class BaselineBot:
             raise ValueError("All open cells must be connected.")
 
     def shortestPaths(self):
-        """Standard breadth-first search (BFS) over the ship's open cells."""
+        # find shortest paths from the current cell with bfs
         # distances count steps, and parents remember how we reached each cell
         distances = {self.position: 0}
         parents = {self.position: None}
@@ -53,7 +55,7 @@ class BaselineBot:
         return distances, parents
 
     def run(self, lostPos):
-        """Run one search. Only the detector receives the true LostBot position."""
+        # sense and move until the detector finds the lost bot
 
         if lostPos not in self.ship.openCells:
             raise ValueError("LostBot must be in an open cell.")
@@ -84,9 +86,11 @@ class BaselineBot:
                 self.moves += 1
 
     def updateKnowledge(self, reading):
+        # let each bot define how it updates its belief
 
         raise NotImplementedError
 
     def chooseTarget(self, distances):
+        # let each bot define how it picks a destination
 
         raise NotImplementedError

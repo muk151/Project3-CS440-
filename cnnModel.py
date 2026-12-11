@@ -6,11 +6,13 @@ import numpy as np
 import torch
 from torch import nn
 
-from models import Standardizer, grid_batch
+from models import Standardizer
+from state_features import grid_batch
 
 
 class RemainingMovesCNN(nn.Module):
     def __init__(self, feature_count):
+        # build the grid encoder and remaining-moves predictor
         super().__init__()
         self.spatial = nn.Sequential(
             nn.Conv2d(4, 12, 3, padding=1, stride=2), nn.ReLU(),
@@ -22,10 +24,12 @@ class RemainingMovesCNN(nn.Module):
                                   nn.Dropout(.1), nn.Linear(64, 1))
 
     def forward(self, grid, features):
+        # combine the grid encoding and hand-built features
         return self.head(torch.cat((self.spatial(grid), features), dim=1)).squeeze(1)
 
 
 def train_cnn(data, features, target, sets, results, *, epochs, threads):
+    # train on bot 4 states and keep the best validation checkpoint
     if epochs < 1 or threads < 1:
         raise ValueError('epochs and threads must be positive.')
     torch.set_num_threads(threads)
@@ -45,6 +49,7 @@ def train_cnn(data, features, target, sets, results, *, epochs, threads):
     best_rmse = float('inf')
 
     def batches(rows):
+        # build grid and feature tensors one batch at a time
         for start in range(0, len(rows), batch_size):
             ids = rows[start:start + batch_size]
             grid = torch.from_numpy(grid_batch(data, ids, use_distance=True))
@@ -53,6 +58,7 @@ def train_cnn(data, features, target, sets, results, *, epochs, threads):
 
     @torch.inference_mode()
     def evaluate(rows):
+        # predict moves in their original units
         model.eval()
         prediction = np.concatenate([model(grid, aux).cpu().numpy() for grid, aux, _ in batches(rows)])
         return np.maximum(prediction * target_std + target_mean, 0)

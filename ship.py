@@ -10,6 +10,7 @@ movements = [
 
 
 def gridNeighbors(cell, dimensions=(10, 10)):
+    # list the in-bounds neighbors in move order
     row = cell[0]
     col = cell[1]
     neighbors = []
@@ -26,11 +27,13 @@ def gridNeighbors(cell, dimensions=(10, 10)):
 
 class Ship:
     def __init__(self, openCells, dimensions, shipSize):
+        # store the layout and its open cells
         self.openCells = set(openCells)
         self.dimensions = dimensions
         self.shipSize = shipSize
 
     def inBounds(self, cell):
+        # check if a position fits inside the ship
         row = cell[0]
         col = cell[1]
         rowIsValid = 0 <= row < self.dimensions[0]
@@ -38,9 +41,11 @@ class Ship:
         return rowIsValid and colIsValid
 
     def neighbors(self, cell):
+        # get nearby cells whether they are open or blocked
         return gridNeighbors(cell, self.dimensions)
 
     def openNeighbors(self, cell):
+        # keep only neighbors the bot can walk through
         result = []
         for neighbor in self.neighbors(cell):
             if neighbor in self.openCells:
@@ -48,6 +53,7 @@ class Ship:
         return result
 
     def isConnected(self, cells):
+        # check that the requested cells form one connected region
         cells = set(cells)
         if not cells:
             return False
@@ -68,6 +74,7 @@ class Ship:
 
 
 def openNeighborsCount(cell, openCells, dimensions):
+    # count the open cells next to a position
     count = 0
     for neighbor in gridNeighbors(cell, dimensions):
         if neighbor in openCells:
@@ -76,6 +83,7 @@ def openNeighborsCount(cell, openCells, dimensions):
 
 
 def findBlockedCellNeighbors(openCells, dimensions):
+    # find blocked cells that would add one new connection
     possibleOpenNeighbors = []
     for row in range(dimensions[0]):
         for col in range(dimensions[1]):
@@ -89,6 +97,7 @@ def findBlockedCellNeighbors(openCells, dimensions):
 
 
 def deadEndCells(openCells, dimensions):
+    # find open cells with just one exit
     deadEndCells = []
     for cell in openCells:
         numOpenNeighbors = openNeighborsCount(cell, openCells, dimensions)
@@ -98,6 +107,7 @@ def deadEndCells(openCells, dimensions):
 
 
 def closedNeighbors(openCells, cell, dimensions):
+    # list the nearby cells that are blocked
     closedNeighbors = []
     for neighbor in gridNeighbors(cell, dimensions):
         if neighbor not in openCells:
@@ -106,6 +116,7 @@ def closedNeighbors(openCells, cell, dimensions):
 
 
 def generateShip(sizeOfShip, rng=None):
+    # grow a connected ship and open some of its dead ends
     dimensions = (sizeOfShip, sizeOfShip)
 
     if rng is None:

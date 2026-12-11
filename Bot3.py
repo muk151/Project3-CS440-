@@ -6,6 +6,7 @@ from detectors import detector
 
 class BaselineB(BaselineBot):
     def __init__(self, ship, locatorPos, alpha=0.1, rng=None):
+        # start with a uniform belief in log space
 
         if not math.isfinite(alpha) or alpha <= 0:
             raise ValueError("alpha must be finite and positive.")
@@ -17,11 +18,13 @@ class BaselineB(BaselineBot):
 
     @property
     def probabilities(self):
+        # turn log beliefs into ordinary probabilities
 
         return {cell: math.exp(value)
                 for cell, value in self.logProbabilities.items()}
 
     def updateKnowledge(self, reading):
+        # use the sensor reading to update and normalize the belief
 
         if reading not in ("Ping", "No Ping"):
             raise ValueError("Expected Ping or No Ping.")
@@ -58,6 +61,7 @@ class BaselineB(BaselineBot):
         }
 
     def chooseTarget(self, distances):
+        # pick the most likely cell and break ties by distance
 
         highest = max(self.logProbabilities.values())
         ties = [cell for cell, value in self.logProbabilities.items()
